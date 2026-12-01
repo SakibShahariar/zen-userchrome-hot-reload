@@ -607,6 +607,24 @@ test("CSS imported by userChrome.css reloads only the chrome stylesheet", async 
 });
 
 
+test("CSS files with an uppercase .CSS extension are tracked and reload their entrypoint", async () => {
+  const harness = createHarness();
+  harness.setCssFiles(["/profile/chrome/Theme.CSS"]);
+  harness.setCssText("/profile/chrome/userChrome.css", '@import "Theme.CSS";');
+  harness.setCssText("/profile/chrome/Theme.CSS", ".theme { color: red; }");
+  const win = harness.addWindow();
+  harness.setPref("extensions.zen-userchrome-hot-reload.reload-chrome", true);
+  await harness.flushAsyncWork();
+
+  harness.modifyCssFile("/profile/chrome/Theme.CSS", ".theme { color: green; }");
+  harness.runPollFor(win);
+  await harness.flushAsyncWork();
+  await harness.runDebouncedReload();
+
+  assert.equal(harness.sheetLoads(), 1,
+    "a change to an imported .CSS file should reload the browser chrome stylesheet");
+});
+
 test("unresolved imports retain the conservative full-reload fallback", async () => {
   const harness = createHarness();
   harness.setCssText("/profile/chrome/userChrome.css", '@import "not-tracked.css";');

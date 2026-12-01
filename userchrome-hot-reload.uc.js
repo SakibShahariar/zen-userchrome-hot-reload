@@ -721,7 +721,7 @@
       }
 
       const cssEntries = entries.filter(
-        (entry) => entry.type === "regular" && entry.baseName.endsWith(".css")
+        (entry) => entry.type === "regular" && entry.baseName.toLowerCase().endsWith(".css")
       );
       const cssStats = await Promise.all(
         cssEntries.map(async (entry) => {
@@ -741,7 +741,7 @@
       for (const entry of entries) {
         const child = entry.path;
         const baseName = entry.baseName;
-        if (entry.type === "regular" && baseName.endsWith(".css")) {
+        if (entry.type === "regular" && baseName.toLowerCase().endsWith(".css")) {
           const info = cssInfoByPath.get(child);
           if (info) {
             paths.set(child, { lastModified: info.lastModified, size: info.size });
