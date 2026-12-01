@@ -1423,7 +1423,7 @@
     if (!getPref("bool", PREF_ENABLED, true) || getPref("bool", PREF_PAUSED, false)) {
       return;
     }
-    const combo = getPref("string", PREF_HOTKEY, "").toUpperCase();
+    const combo = getPref("string", PREF_HOTKEY, "Ctrl+Shift+F5").toUpperCase();
     if (!combo) {
       return;
     }

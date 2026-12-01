@@ -957,6 +957,60 @@ test("app-menu action is removed when the owning window closes", async () => {
   assert.equal(harness.hasMenuItem("zen-userchrome-hot-reload-reload-now"), false);
 });
 
+function keydownEvent(key, { ctrl = false, shift = false, alt = false, meta = false } = {}) {
+  return {
+    key,
+    ctrlKey: ctrl,
+    shiftKey: shift,
+    altKey: alt,
+    metaKey: meta,
+    preventDefault() {},
+    stopPropagation() {},
+  };
+}
+
+test("the documented default hotkey Ctrl+Shift+F5 is registered without a hotkey preference", async () => {
+  const harness = createHarness();
+  harness.setPref("extensions.zen-userchrome-hot-reload.reload-chrome", true);
+  const win = harness.addWindow();
+  await harness.flushAsyncWork();
+
+  const keydown = win.__listeners.get("keydown");
+  assert.equal(typeof keydown, "function",
+    "a keydown listener should be registered from the documented default");
+
+  keydown(keydownEvent("F5", { ctrl: true, shift: true }));
+  await harness.flushAsyncWork();
+  assert.equal(harness.sheetLoads(), 1, "Ctrl+Shift+F5 should trigger a manual reload");
+
+  keydown(keydownEvent("F5", { ctrl: true }));
+  await harness.flushAsyncWork();
+  assert.equal(harness.sheetLoads(), 1, "missing Shift should not trigger the hotkey");
+
+  keydown(keydownEvent("F6", { ctrl: true, shift: true }));
+  await harness.flushAsyncWork();
+  assert.equal(harness.sheetLoads(), 1, "a different key should not trigger the hotkey");
+});
+
+test("a custom hotkey preference replaces the documented default", async () => {
+  const harness = createHarness();
+  harness.setPref("extensions.zen-userchrome-hot-reload.reload-chrome", true);
+  harness.setPref("extensions.zen-userchrome-hot-reload.hotkey", "Ctrl+Shift+F9");
+  const win = harness.addWindow();
+  await harness.flushAsyncWork();
+
+  const keydown = win.__listeners.get("keydown");
+  assert.equal(typeof keydown, "function");
+
+  keydown(keydownEvent("F5", { ctrl: true, shift: true }));
+  await harness.flushAsyncWork();
+  assert.equal(harness.sheetLoads(), 0, "the default combo should no longer trigger a reload");
+
+  keydown(keydownEvent("F9", { ctrl: true, shift: true }));
+  await harness.flushAsyncWork();
+  assert.equal(harness.sheetLoads(), 1, "the custom combo should trigger a reload");
+});
+
 test("a legacy single custom watch path remains supported", async () => {
   const harness = createHarness();
   const win = harness.addWindow();
