@@ -788,6 +788,25 @@ test("a directory entry that cannot be stat'd while listing is reported", async 
   );
 });
 
+test("two directories skipped for the same reason are both named in warnings", async () => {
+  const harness = createHarness();
+  harness.setPref("extensions.zen-userchrome-hot-reload.watch-nested-directories", true);
+  harness.addSpecialEntry("/profile/chrome/broken-one", "directory");
+  harness.addSpecialEntry("/profile/chrome/broken-two", "directory");
+  harness.failStatFor("/profile/chrome/broken-one");
+  harness.failStatFor("/profile/chrome/broken-two");
+  harness.addWindow();
+  await harness.flushAsyncWork();
+
+  for (const path of ["/profile/chrome/broken-one", "/profile/chrome/broken-two"]) {
+    assert.ok(
+      harness.warnings.some(([message, warnedPath]) =>
+        String(message).includes("Skipping recursive CSS directory") && String(warnedPath).includes(path)),
+      "each skipped directory must be named, missing: " + path + " in " + JSON.stringify(harness.warnings)
+    );
+  }
+});
+
 test("a nested directory that becomes unreadable is skipped with a warning", async () => {
   const harness = createHarness();
   harness.setPref("extensions.zen-userchrome-hot-reload.watch-nested-directories", true);

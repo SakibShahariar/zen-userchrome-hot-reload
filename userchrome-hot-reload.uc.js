@@ -52,7 +52,7 @@
   let hotkeyListener = null;
   let lastWatchRootError = null;
   let lastExcludedDirsWarning = null;
-  let lastDirectoryScanWarning = null;
+  let directoryScanWarnings = new Set();
   let sineTrackingAvailable = false;
   let sineStylePaths = new Set();
   let sineMetadataFingerprint = null;
@@ -621,11 +621,13 @@
     const MAX_DIRECTORY_SCAN_DEPTH = 64;
 
     function warnSkippedDirectory(directory, reason) {
-      const key = `${root}:${reason}`;
-      if (lastDirectoryScanWarning === key) {
+      // Dedup per directory: two different directories skipped for the same
+      // reason must each be named, while repeats for one directory stay quiet.
+      const key = `${root}:${directory}:${reason}`;
+      if (directoryScanWarnings.has(key)) {
         return;
       }
-      lastDirectoryScanWarning = key;
+      directoryScanWarnings.add(key);
       console.warn("[UserChrome Hot-Reload] Skipping recursive CSS directory:", directory, reason);
     }
 
