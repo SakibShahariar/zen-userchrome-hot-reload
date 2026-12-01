@@ -610,7 +610,7 @@
     };
   }
 
-  async function collectCssFiles(root, sharedVisitedDirectories = null, pruneDirectoryCache = true, trackSine = true, failedRoots = null) {
+  async function collectCssFiles(root, sharedVisitedDirectories = null, pruneDirectoryCache = true, trackSine = true, failedRoots = null, failedPaths = null) {
     const paths = new Map();
     const scanTime = Date.now();
     const DIRECTORY_CACHE_REVALIDATION_MS = 10000;
@@ -655,6 +655,7 @@
           // Deep symlink paths can hit the platform's symlink-resolution limit
           // before the depth guard is reached; report the skipped path too.
           warnSkippedDirectory(directory, `could not stat directory: ${e}`);
+          failedPaths?.add(directory);
         }
         return;
       }
@@ -686,6 +687,7 @@
             reportWatchRootError(directory, e);
           } else {
             console.warn("[UserChrome Hot-Reload] Failed to read directory:", directory, e);
+            failedPaths?.add(directory);
           }
           return;
         }
@@ -706,6 +708,7 @@
                 // directory listing is being built, before recursion. Report
                 // that path instead of dropping it silently.
                 warnSkippedDirectory(child, `could not stat directory entry: ${e}`);
+                failedPaths?.add(child);
                 return null;
               }
             })
@@ -803,16 +806,22 @@
     const files = new Map();
     const visitedDirectories = new Set();
     const failedRoots = new Set();
+    const failedPaths = new Set();
     const includesProfileChrome = roots.includes(profileChromeDir);
     sineTrackingAvailable = false;
     for (const root of roots) {
-      const rootFiles = await collectCssFiles(root, visitedDirectories, false, false, failedRoots);
+      const rootFiles = await collectCssFiles(root, visitedDirectories, false, false, failedRoots, failedPaths);
       for (const [path, info] of rootFiles) files.set(path, info);
     }
-    // Keep last-known fingerprints when a root is temporarily unreadable.
-    for (const root of failedRoots) {
+    // Keep last-known fingerprints when a root or a nested path is
+    // temporarily unreadable, so a transient failure is not reported as a
+    // mass removal (and then a mass addition when it recovers). This only
+    // preserves paths that were encountered but could not be read in this
+    // scan; a path that disappears from its parent's listing entirely is
+    // still reported as removed on the next poll.
+    for (const failed of [...failedRoots, ...failedPaths]) {
       for (const [path, info] of lastModifiedTimes) {
-        if (path === root || path.startsWith(root + "/") || path.startsWith(root + "\\")) {
+        if (path === failed || path.startsWith(failed + "/") || path.startsWith(failed + "\\")) {
           if (!files.has(path)) files.set(path, info);
         }
       }

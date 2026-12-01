@@ -397,6 +397,7 @@ function createHarness() {
     registeredActors,
     warnings,
     failStatFor(path) { failingStats.add(path); },
+    unfailStatFor(path) { failingStats.delete(path); },
     setMostRecentWindow(win) { mostRecentWindowOverride = win; },
     async runDebouncedReload() {
       const pending = [...timeouts.values()];
@@ -844,6 +845,30 @@ test("a nested directory that becomes unreadable is skipped with a warning", asy
       String(message).includes("Skipping recursive CSS directory") && String(path).includes("broken")),
     "the skipped directory path must be reported in the Browser Console: " + JSON.stringify(harness.warnings)
   );
+});
+
+test("a transient nested-directory failure does not report its CSS files as removed or re-added", async () => {
+  const harness = createHarness();
+  harness.setExtraRoot("/profile/chrome/sub", ["/profile/chrome/sub/theme.css"]);
+  harness.setPref("extensions.zen-userchrome-hot-reload.watch-nested-directories", true);
+  const win = harness.addWindow();
+  await harness.flushAsyncWork();
+
+  // The nested directory becomes unreadable for one poll (e.g. ELOOP while a
+  // generator swaps a symlink). Its files must keep their last-known
+  // fingerprints instead of being reported as removed.
+  harness.failStatFor("/profile/chrome/sub");
+  harness.runPollFor(win);
+  await harness.flushAsyncWork();
+  assert.equal(harness.timeouts.size, 0,
+    "a transient nested-directory failure should not schedule a reload");
+
+  // When the directory recovers, its files must not be reported as added.
+  harness.unfailStatFor("/profile/chrome/sub");
+  harness.runPollFor(win);
+  await harness.flushAsyncWork();
+  assert.equal(harness.timeouts.size, 0,
+    "recovery from a transient failure should not schedule a reload either");
 });
 
 test("directory scans ignore non-CSS regular files and unexpected filesystem entry types", async () => {
