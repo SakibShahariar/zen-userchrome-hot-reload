@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import re
 import sys
 import zipfile
@@ -36,6 +37,21 @@ def main() -> int:
 
     if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", args.tag):
         parser.error("tag must use vMAJOR.MINOR.PATCH format")
+
+    # The shipped mod reports theme.json's version to Sine and users, so a
+    # release tag that disagrees with it would publish a mislabelled mod.
+    # CI builds one disposable test archive with the dummy tag v0.0.0 in
+    # --check mode; that tag is never a release and is exempt.
+    if not (args.check and args.tag == "v0.0.0"):
+        try:
+            theme = json.loads((ROOT / "theme.json").read_text(encoding="utf-8"))
+            theme_version = theme["version"]
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            parser.error(f"could not read version from theme.json: {error}")
+        if args.tag != f"v{theme_version}":
+            parser.error(
+                f"tag {args.tag} does not match theme.json version {theme_version}"
+            )
 
     changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
     if not args.check and not re.search(
