@@ -1044,6 +1044,23 @@ test("clearing a user-set hotkey preference restores the documented default", as
   assert.equal(harness.sheetLoads(), 2, "clearing the pref should restore the documented Ctrl+Shift+F5 default");
 });
 
+test("a user-set blank hotkey preference disables registration", async () => {
+  const harness = createHarness();
+  harness.setPref("extensions.zen-userchrome-hot-reload.reload-chrome", true);
+  harness.setPref("extensions.zen-userchrome-hot-reload.hotkey", "");
+  const win = harness.addWindow();
+  await harness.flushAsyncWork();
+
+  assert.equal(win.__listeners.get("keydown"), undefined,
+    "a blank user-set hotkey should not register a keydown listener");
+
+  // Clearing the blank user value (not setting it blank) restores the documented default.
+  harness.clearPref("extensions.zen-userchrome-hot-reload.hotkey");
+  await harness.flushAsyncWork();
+  assert.equal(typeof win.__listeners.get("keydown"), "function",
+    "clearing the blank pref should re-register the documented default");
+});
+
 test("a legacy single custom watch path remains supported", async () => {
   const harness = createHarness();
   const win = harness.addWindow();
