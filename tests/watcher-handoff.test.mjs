@@ -292,6 +292,10 @@ function createHarness() {
       prefValues.set(name, value);
       for (const observer of prefObservers.get(name) ?? []) observer.observe();
     },
+    clearPref(name) {
+      prefValues.delete(name);
+      for (const observer of prefObservers.get(name) ?? []) observer.observe();
+    },
     intervals,
     timeouts,
     flushAsyncWork,
@@ -1009,6 +1013,35 @@ test("a custom hotkey preference replaces the documented default", async () => {
   keydown(keydownEvent("F9", { ctrl: true, shift: true }));
   await harness.flushAsyncWork();
   assert.equal(harness.sheetLoads(), 1, "the custom combo should trigger a reload");
+});
+
+test("clearing a user-set hotkey preference restores the documented default", async () => {
+  const harness = createHarness();
+  harness.setPref("extensions.zen-userchrome-hot-reload.reload-chrome", true);
+  harness.setPref("extensions.zen-userchrome-hot-reload.hotkey", "Ctrl+Shift+F9");
+  const win = harness.addWindow();
+  await harness.flushAsyncWork();
+
+  const keydown = win.__listeners.get("keydown");
+  assert.equal(typeof keydown, "function");
+
+  keydown(keydownEvent("F9", { ctrl: true, shift: true }));
+  await harness.flushAsyncWork();
+  assert.equal(harness.sheetLoads(), 1, "the custom combo should trigger a reload");
+
+  harness.clearPref("extensions.zen-userchrome-hot-reload.hotkey");
+  await harness.flushAsyncWork();
+
+  const restored = win.__listeners.get("keydown");
+  assert.equal(typeof restored, "function", "a keydown listener should remain registered after clearing the pref");
+
+  restored(keydownEvent("F9", { ctrl: true, shift: true }));
+  await harness.flushAsyncWork();
+  assert.equal(harness.sheetLoads(), 1, "the cleared custom combo should no longer trigger a reload");
+
+  restored(keydownEvent("F5", { ctrl: true, shift: true }));
+  await harness.flushAsyncWork();
+  assert.equal(harness.sheetLoads(), 2, "clearing the pref should restore the documented Ctrl+Shift+F5 default");
 });
 
 test("a legacy single custom watch path remains supported", async () => {
