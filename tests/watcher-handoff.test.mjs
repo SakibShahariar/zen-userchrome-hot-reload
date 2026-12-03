@@ -15,6 +15,7 @@ function createHarness() {
     ["extensions.zen-userchrome-hot-reload.reload-sine-mods", false],
   ]);
   const prefObservers = new Map();
+  const obsObservers = new Map();
   const intervals = new Map();
   const timeouts = new Map();
   let nextTimerId = 1;
@@ -223,7 +224,17 @@ function createHarness() {
           };
         },
       },
-      obs: { notifyObservers() {} },
+      obs: {
+        notifyObservers() {},
+        addObserver(observer, topic) {
+          const observers = obsObservers.get(topic) ?? [];
+          observers.push(observer);
+          obsObservers.set(topic, observers);
+        },
+        removeObserver(observer, topic) {
+          obsObservers.set(topic, (obsObservers.get(topic) ?? []).filter((item) => item !== observer));
+        },
+      },
     };
 
     const context = vm.createContext({
@@ -295,6 +306,12 @@ function createHarness() {
     clearPref(name) {
       prefValues.delete(name);
       for (const observer of prefObservers.get(name) ?? []) observer.observe();
+    },
+    fireDocumentInserted(subject, topic = "document-element-inserted") {
+      for (const observer of obsObservers.get(topic) ?? []) observer.observe(subject, topic);
+    },
+    observerCount(topic) {
+      return (obsObservers.get(topic) ?? []).length;
     },
     intervals,
     timeouts,
@@ -580,6 +597,45 @@ test("content actor is registered for untrusted web processes", async () => {
     "the obsolete matchesTarget option must not be used");
 });
 
+test("a newly opened about document gets userContent.css without a manual reload", async () => {
+  const harness = createHarness();
+  harness.setPref("extensions.zen-userchrome-hot-reload.reload-content", true);
+  harness.addWindow();
+  await harness.flushAsyncWork();
+  assert.equal(harness.observerCount("document-element-inserted"), 1, "expected an about-document observer");
+
+  const requests = [];
+  const makeDoc = (uri) => ({
+    documentURI: uri,
+    defaultView: {
+      browsingContext: {
+        currentWindowGlobal: {
+          getActor(name) {
+            assert.equal(name, "UserChromeHotReload");
+            return {
+              sendQuery(message, data) {
+                requests.push({ message, data });
+                return Promise.resolve();
+              },
+            };
+          },
+        },
+      },
+    },
+  });
+
+  harness.fireDocumentInserted(makeDoc("about:preferences"));
+  assert.equal(requests.length, 1, "a new about document should refresh userContent.css immediately");
+  assert.equal(requests[0].message, "update-sheets");
+  assert.equal(requests[0].data.uri, "file:///profile/chrome/userContent.css");
+
+  harness.fireDocumentInserted(makeDoc("about:blank"));
+  assert.equal(requests.length, 1, "about:blank should not trigger another content reload");
+
+  harness.setPref("extensions.zen-userchrome-hot-reload.reload-content", false);
+  harness.fireDocumentInserted(makeDoc("about:preferences"));
+  assert.equal(requests.length, 1, "a disabled content scope must stay disabled for new documents");
+});
 
 test("unimported CSS files do not reload active stylesheets", async () => {
   const harness = createHarness();

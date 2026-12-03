@@ -9,6 +9,7 @@ Run these checks in Zen Browser before a release or after changes to the watcher
 - [ ] Verify a cross-origin content iframe is refreshed when eligible; confirm privileged browser UI is excluded and unavailable frames do not prevent other documents from updating.
 - [ ] Regenerate or touch an imported `zen-userChrome.css` file and confirm the change triggers a reload.
 - [ ] Remove or rename a tracked imported CSS file and confirm the entrypoint reload removes stale imported styles.
+- [ ] Open a new `about:` page after a CSS change and confirm it shows the latest theme without pressing the reload shortcut.
 - [ ] Replace a tracked CSS file atomically and add/remove files in a watched directory; confirm file metadata changes are detected on the next poll and directory listing changes are found by periodic revalidation.
 
 ## Watcher lifecycle and controls

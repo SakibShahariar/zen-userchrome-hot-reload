@@ -33,6 +33,7 @@
   let pendingReload = null;
   let pendingChangedFiles = new Map();
   let reloadMenuItem = null;
+  let newDocumentObserver = null;
   let lastReloadAt = null;
   let lastReloadStatus = "Never";
   let reloadMenuCommandHandler = null;
@@ -1505,6 +1506,7 @@
     notifyReloadStatusChange();
 
     registerContentActor();
+    registerAboutDocumentObserver();
     pollTimer = setInterval(tick, getPollInterval());
     tick();
 
@@ -1523,6 +1525,7 @@
     watcherActive = false;
     window.__userChromeHotReloadIsWatcherOwner = false;
     notifyReloadStatusChange();
+    unregisterAboutDocumentObserver();
     if (pollTimer !== null) {
       clearInterval(pollTimer);
       pollTimer = null;
@@ -1546,6 +1549,7 @@
     watcherActive = false;
     window.__userChromeHotReloadIsWatcherOwner = false;
     notifyReloadStatusChange();
+    unregisterAboutDocumentObserver();
     if (pollTimer !== null) {
       clearInterval(pollTimer);
       pollTimer = null;
@@ -1656,6 +1660,68 @@
       setupHotkey();
     },
   };
+
+  const aboutDocumentObserver = {
+    observe(subject) {
+      if (!contentReloadCompatibilityAvailable ||
+          !getPref("bool", PREF_ENABLED, true) ||
+          getPref("bool", PREF_PAUSED, false) ||
+          !getPref("bool", PREF_RELOAD_CONTENT, true)) {
+        return;
+      }
+      const doc = subject;
+      const uri = typeof doc?.documentURI === "string" ? doc.documentURI : doc?.URL;
+      if (typeof uri !== "string" || !/^about:/i.test(uri) ||
+          /^about:(blank|srcdoc)(?:[?#]|$)/i.test(uri)) {
+        return;
+      }
+      let sheetUri;
+      try {
+        sheetUri = Services.io.newURI(PathUtils.toFileURI(contentEntryPath)).spec;
+      } catch (e) {
+        console.error("[UserChrome Hot-Reload] Invalid userContent.css path:", contentEntryPath, e);
+        return;
+      }
+      const context = doc?.defaultView?.browsingContext ?? doc?.browsingContext;
+      const windowGlobal = context?.currentWindowGlobal;
+      if (!windowGlobal) {
+        return;
+      }
+      try {
+        const actor = windowGlobal.getActor(ACTOR_NAME);
+        if (!actor) {
+          return;
+        }
+        const request = actor.sendQuery("update-sheets", { uri: sheetUri });
+        if (request && typeof request.catch === "function") {
+          request.catch(() => {});
+        }
+        debugLog("Reloading userContent.css for a new about document", { uri });
+      } catch (e) {
+        console.warn("[UserChrome Hot-Reload] Could not reload userContent.css in a new about document:", uri, e);
+      }
+    },
+  };
+
+  function registerAboutDocumentObserver() {
+    if (newDocumentObserver ||
+        typeof Services === "undefined" ||
+        typeof Services.obs?.addObserver !== "function") {
+      return;
+    }
+    Services.obs.addObserver(aboutDocumentObserver, "document-element-inserted");
+    newDocumentObserver = aboutDocumentObserver;
+  }
+
+  function unregisterAboutDocumentObserver() {
+    if (!newDocumentObserver ||
+        typeof Services === "undefined" ||
+        typeof Services.obs?.removeObserver !== "function") {
+      return;
+    }
+    Services.obs.removeObserver(newDocumentObserver, "document-element-inserted");
+    newDocumentObserver = null;
+  }
 
   function isMostRecentBrowserWindow() {
     return typeof Services !== "undefined" &&
