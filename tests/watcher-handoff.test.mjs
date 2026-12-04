@@ -562,8 +562,10 @@ test("an in-flight content reload is retried after ordinary watcher handoff", as
       return request.promise;
     },
   });
-  triggerManualReload(first);
+  harness.modifyCssFile("/profile/chrome/content.css", ".content { color: gold; }");
+  harness.runPollFor(first);
   await harness.flushAsyncWork();
+  await harness.runDebouncedReload();
   assert.equal(pending.length, 1, "the original owner should have an outstanding actor request");
 
   const second = harness.addWindow();
@@ -598,8 +600,10 @@ test("closing an owner during an in-flight reload transfers and retries the work
     },
   });
 
-  triggerManualReload(second);
+  harness.modifyCssFile("/profile/chrome/content.css", ".content { color: gold; }");
+  harness.runPollFor(second);
   await harness.flushAsyncWork();
+  await harness.runDebouncedReload();
   assert.equal(firstWindowRequests, 1);
   assert.equal(second.__userChromeHotReloadIsWatcherOwner, true);
 
