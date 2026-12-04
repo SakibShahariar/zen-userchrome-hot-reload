@@ -450,11 +450,17 @@
         continue;
       }
       const current = cssText[index];
-      // CSS permits escapes in at-keyword identifiers (for example, @\\69mport).
-      // Until identifiers are decoded, an escaped at-keyword makes the import
-      // graph uncertain and must trigger the conservative full-reload fallback.
-      if (current === "@" && cssText[index + 1] === "\\") {
-        return null;
+      // CSS permits escapes anywhere in an at-keyword identifier (for example,
+      // @\\69mport or @im\\70ort). Until identifiers are decoded, an escaped
+      // at-keyword makes the import graph uncertain and needs a full-reload fallback.
+      if (current === "@") {
+        let keywordEnd = index + 1;
+        while (keywordEnd < cssText.length && !/[\\s({;:}\\]]/.test(cssText[keywordEnd])) {
+          keywordEnd += 1;
+        }
+        if (cssText.slice(index + 1, keywordEnd).includes("\\")) {
+          return null;
+        }
       }
       if (current === "\"" || current === "'") {
         const quote = current;
