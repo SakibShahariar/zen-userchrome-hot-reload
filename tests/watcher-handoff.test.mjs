@@ -889,7 +889,7 @@ test("unresolved imports retain the conservative full-reload fallback", async ()
 
 test("escaped @import at-keywords force a conservative full-reload fallback", async () => {
   const harness = createHarness();
-  harness.setCssText("/profile/chrome/userChrome.css", '@\\69mport "active.css";');
+  harness.setCssText("/profile/chrome/userChrome.css", '@im\\70ort "active.css";');
   const win = harness.addWindow();
   harness.setPref("extensions.zen-userchrome-hot-reload.reload-chrome", true);
   await harness.flushAsyncWork();
