@@ -621,6 +621,8 @@
     };
   }
 
+  // Bound filesystem metadata I/O so very large watched directories do not
+  // fan out thousands of simultaneous IOUtils.stat() operations.
   const FILESYSTEM_STAT_CONCURRENCY = 32;
 
   async function mapWithConcurrency(items, concurrency, mapper) {
