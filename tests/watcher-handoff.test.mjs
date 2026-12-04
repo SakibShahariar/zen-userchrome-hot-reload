@@ -31,6 +31,8 @@ function createHarness() {
   const directoryReadCounts = new Map();
   const statRequests = new Set();
   const fileStatCounts = new Map();
+  let activeStats = 0;
+  let peakConcurrentStats = 0;
   const menuItems = new Map();
   const specialEntries = new Map();
   let pathExpandingCycleRoot = null;
@@ -106,6 +108,18 @@ function createHarness() {
       }
       return [...(path === "/profile/chrome" ? children : extraRoots.get(path) ?? [])];
     },
+  };
+
+  const unwrappedStat = io.stat.bind(io);
+  io.stat = async (path) => {
+    activeStats += 1;
+    peakConcurrentStats = Math.max(peakConcurrentStats, activeStats);
+    try {
+      await Promise.resolve();
+      return await unwrappedStat(path);
+    } finally {
+      activeStats -= 1;
+    }
   };
 
   function addWindow({ withAppMenu = false, lazyAppMenu = false } = {}) {
@@ -204,10 +218,11 @@ function createHarness() {
       wm: {
         getMostRecentWindow: () => mostRecentWindowOverride ?? windows.at(-1) ?? null,
         getEnumerator: () => {
+          const openWindows = windows.filter((candidate) => !candidate.closed);
           let index = 0;
           return {
-            hasMoreElements: () => index < windows.length,
-            getNext: () => windows[index++],
+            hasMoreElements: () => index < openWindows.length,
+            getNext: () => openWindows[index++],
           };
         },
       },
@@ -299,6 +314,18 @@ function createHarness() {
 
   return {
     addWindow,
+    addContentTab(win, actor) {
+      const browsingContext = {
+        children: [],
+        currentWindowGlobal: {
+          getActor() {
+            return actor;
+          },
+        },
+      };
+      win.gBrowser.tabs.push({ linkedBrowser: { browsingContext } });
+      return browsingContext;
+    },
     setPref(name, value) {
       prefValues.set(name, value);
       for (const observer of prefObservers.get(name) ?? []) observer.observe();
@@ -370,6 +397,7 @@ function createHarness() {
     directoryReadTotal: () => [...directoryReadCounts.values()].reduce((total, count) => total + count, 0),
     wasStatRequested: (path) => statRequests.has(path),
     fileStatCount: (path) => fileStatCounts.get(path) ?? 0,
+    peakConcurrentStats: () => peakConcurrentStats,
     getPreference(name) { return prefValues.get(name); },
     hasMenuItem(id) { return menuItems.has(id); },
     triggerMenuItem(id) {
@@ -440,6 +468,26 @@ function createHarness() {
   };
 }
 
+function triggerManualReload(win) {
+  const handler = win.__listeners.get("keydown");
+  assert.equal(typeof handler, "function", "expected the default manual-reload hotkey");
+  handler({
+    key: "F5",
+    ctrlKey: true,
+    shiftKey: true,
+    altKey: false,
+    metaKey: false,
+    preventDefault() {},
+    stopPropagation() {},
+  });
+}
+
+function deferred() {
+  let resolve;
+  const promise = new Promise((done) => { resolve = done; });
+  return { promise, resolve };
+}
+
 test("new most-recent window takes ownership without leaving a second poller", async () => {
   const harness = createHarness();
   const first = harness.addWindow();
@@ -498,6 +546,72 @@ test("a pending debounced change is reloaded when watcher ownership moves", asyn
   assert.equal(harness.timeouts.size, 0, "handoff should cancel the old window's debounce timer");
   assert.equal(second.__userChromeHotReloadLastReloadStatus, "Skipped",
     "handoff should force one reload pass for the pending change");
+});
+
+test("an in-flight content reload is retried after ordinary watcher handoff", async () => {
+  const harness = createHarness();
+  harness.setPref("extensions.zen-userchrome-hot-reload.reload-content", true);
+  const first = harness.addWindow();
+  await harness.flushAsyncWork();
+
+  const pending = [];
+  harness.addContentTab(first, {
+    sendQuery() {
+      const request = deferred();
+      pending.push(request);
+      return request.promise;
+    },
+  });
+  triggerManualReload(first);
+  await harness.flushAsyncWork();
+  assert.equal(pending.length, 1, "the original owner should have an outstanding actor request");
+
+  const second = harness.addWindow();
+  await harness.flushAsyncWork();
+  assert.equal(harness.activePollers(), 1, "handoff must retain exactly one poller");
+  assert.equal(pending.length, 2,
+    "the new owner must retry the reload even though the debounce timer already fired");
+
+  for (const request of pending) request.resolve({ ok: true });
+  await harness.flushAsyncWork();
+  assert.equal(second.__userChromeHotReloadLastReloadStatus, "Succeeded");
+});
+
+test("closing an owner during an in-flight reload transfers and retries the work", async () => {
+  const harness = createHarness();
+  harness.setPref("extensions.zen-userchrome-hot-reload.reload-content", true);
+  const first = harness.addWindow();
+  const second = harness.addWindow();
+  await harness.flushAsyncWork();
+
+  let firstWindowRequests = 0;
+  harness.addContentTab(first, {
+    sendQuery() {
+      firstWindowRequests += 1;
+      return Promise.resolve({ ok: true });
+    },
+  });
+  const closingWindowRequest = deferred();
+  harness.addContentTab(second, {
+    sendQuery() {
+      return closingWindowRequest.promise;
+    },
+  });
+
+  triggerManualReload(second);
+  await harness.flushAsyncWork();
+  assert.equal(firstWindowRequests, 1);
+  assert.equal(second.__userChromeHotReloadIsWatcherOwner, true);
+
+  harness.closeWindow(second);
+  await harness.flushAsyncWork();
+  assert.equal(first.__userChromeHotReloadIsWatcherOwner, true);
+  assert.equal(harness.activePollers(), 1);
+  assert.equal(firstWindowRequests, 2,
+    "the surviving owner must retry after cleanup of the in-flight owner");
+
+  closingWindowRequest.resolve({ ok: true });
+  await harness.flushAsyncWork();
 });
 
 test("pause, resume, disable, and re-enable keep one watcher across windows", async () => {
@@ -637,6 +751,75 @@ test("a newly opened about document gets userContent.css without a manual reload
   assert.equal(requests.length, 1, "a disabled content scope must stay disabled for new documents");
 });
 
+test("synchronous content actor dispatch failures are reported when every frame fails", async () => {
+  const harness = createHarness();
+  harness.setPref("extensions.zen-userchrome-hot-reload.reload-content", true);
+  const win = harness.addWindow();
+  await harness.flushAsyncWork();
+  harness.addContentTab(win, {
+    sendQuery() {
+      throw new Error("simulated synchronous sendQuery failure");
+    },
+  });
+
+  triggerManualReload(win);
+  await harness.flushAsyncWork();
+  assert.equal(win.__userChromeHotReloadLastReloadStatus, "Failed");
+});
+
+test("a synchronous actor lookup failure makes a mixed content reload fail", async () => {
+  const harness = createHarness();
+  harness.setPref("extensions.zen-userchrome-hot-reload.reload-content", true);
+  const win = harness.addWindow();
+  await harness.flushAsyncWork();
+  harness.addContentTab(win, {
+    sendQuery() {
+      return Promise.resolve({ ok: true });
+    },
+  });
+  harness.addContentTab(win, {
+    getActor() {
+      throw new Error("simulated getActor failure");
+    },
+  });
+
+  triggerManualReload(win);
+  await harness.flushAsyncWork();
+  assert.equal(win.__userChromeHotReloadLastReloadStatus, "Failed");
+});
+
+test("a genuine absence of eligible content documents remains a skipped reload", async () => {
+  const harness = createHarness();
+  harness.setPref("extensions.zen-userchrome-hot-reload.reload-content", true);
+  const win = harness.addWindow();
+  await harness.flushAsyncWork();
+
+  triggerManualReload(win);
+  await harness.flushAsyncWork();
+  assert.equal(win.__userChromeHotReloadLastReloadStatus, "Skipped");
+});
+
+test("rejected actor promises and negative actor replies remain reload failures", async () => {
+  const harness = createHarness();
+  harness.setPref("extensions.zen-userchrome-hot-reload.reload-content", true);
+  const win = harness.addWindow();
+  await harness.flushAsyncWork();
+  harness.addContentTab(win, {
+    sendQuery() {
+      return Promise.reject(new Error("simulated actor rejection"));
+    },
+  });
+  harness.addContentTab(win, {
+    sendQuery() {
+      return Promise.resolve({ ok: false, error: "simulated child failure" });
+    },
+  });
+
+  triggerManualReload(win);
+  await harness.flushAsyncWork();
+  assert.equal(win.__userChromeHotReloadLastReloadStatus, "Failed");
+});
+
 test("unimported CSS files do not reload active stylesheets", async () => {
   const harness = createHarness();
   const win = harness.addWindow();
@@ -700,6 +883,41 @@ test("unresolved imports retain the conservative full-reload fallback", async ()
 
   assert.equal(harness.sheetLoads(), 1,
     "an incomplete import graph must not suppress the chrome stylesheet reload");
+});
+
+test("escaped @import at-keywords force a conservative full-reload fallback", async () => {
+  const harness = createHarness();
+  harness.setCssText("/profile/chrome/userChrome.css", '@\\69mport "active.css";');
+  const win = harness.addWindow();
+  harness.setPref("extensions.zen-userchrome-hot-reload.reload-chrome", true);
+  await harness.flushAsyncWork();
+
+  harness.setCssFiles(["/profile/chrome/unrelated.css"]);
+  harness.runPollFor(win);
+  await harness.flushAsyncWork();
+  await harness.runDebouncedReload();
+
+  assert.equal(harness.sheetLoads(), 1,
+    "an escaped at-keyword must not be mistaken for a complete empty import graph");
+});
+
+test("comments and strings are ignored while case-insensitive imports are followed", async () => {
+  const harness = createHarness();
+  harness.setCssText(
+    "/profile/chrome/userChrome.css",
+    '/* @import "unused.css"; */ .x { content: "@import \'unused.css\'"; } @IMPORT "active.css";'
+  );
+  const win = harness.addWindow();
+  harness.setPref("extensions.zen-userchrome-hot-reload.reload-chrome", true);
+  await harness.flushAsyncWork();
+
+  harness.modifyCssFile("/profile/chrome/active.css", ".active { color: green; }");
+  harness.runPollFor(win);
+  await harness.flushAsyncWork();
+  await harness.runDebouncedReload();
+
+  assert.equal(harness.sheetLoads(), 1,
+    "a real case-insensitive import should be detected without parsing comment/string text");
 });
 
 test("userContent-only dependencies do not reload browser chrome", async () => {
@@ -956,42 +1174,54 @@ test("relative watch roots are rejected and fall back to the profile chrome dire
     "an invalid custom path should fall back to the profile chrome directory");
 });
 
-test("large nested CSS trees reuse directory listings while refreshing file metadata", async () => {
-  const harness = createHarness();
-  const directories = Array.from({ length: 10 }, (_, index) =>
-    `/profile/chrome/generated-${index}`
-  );
-  const filesByDirectory = directories.map((directory, index) =>
-    Array.from({ length: 50 }, (_, fileIndex) =>
-      `${directory}/theme-${index}-${fileIndex}.css`
-    )
-  );
-  directories.forEach((directory, index) => harness.setExtraRoot(directory, filesByDirectory[index]));
-  harness.setPref("extensions.zen-userchrome-hot-reload.watch-nested-directories", true);
-  const win = harness.addWindow();
-  await harness.flushAsyncWork();
+test("1,000- and 5,000-file trees stay complete with bounded stat concurrency", async () => {
+  for (const fileCount of [1_000, 5_000]) {
+    const startedAt = Date.now();
+    const harness = createHarness();
+    const directoryCount = 10;
+    const filesPerDirectory = fileCount / directoryCount;
+    const directories = Array.from({ length: directoryCount }, (_, index) =>
+      `/profile/chrome/generated-${index}`
+    );
+    const filesByDirectory = directories.map((directory, index) =>
+      Array.from({ length: filesPerDirectory }, (_, fileIndex) =>
+        `${directory}/theme-${index}-${fileIndex}.css`
+      )
+    );
+    directories.forEach((directory, index) => harness.setExtraRoot(directory, filesByDirectory[index]));
+    harness.setPref("extensions.zen-userchrome-hot-reload.watch-nested-directories", true);
+    const win = harness.addWindow();
+    await harness.flushAsyncWork();
 
-  assert.equal(harness.directoryReads("/profile/chrome"), 1);
-  for (const directory of directories) {
-    assert.equal(harness.directoryReads(directory), 1,
-      "each nested directory should be listed once during the initial scan");
+    assert.equal(harness.directoryReads("/profile/chrome"), 1);
+    for (const directory of directories) {
+      assert.equal(harness.directoryReads(directory), 1,
+        "each nested directory should be listed once during the initial scan");
+    }
+    assert.equal(harness.fileStatCount(filesByDirectory[0][0]), 1);
+    assert.equal(harness.fileStatCount(filesByDirectory[9].at(-1)), 1);
+    assert.ok(harness.peakConcurrentStats() > 1,
+      "the scan should use a small worker pool rather than serial metadata checks");
+    assert.ok(harness.peakConcurrentStats() <= 32,
+      "metadata operations must stay within the configured concurrency bound");
+
+    harness.runPollFor(win);
+    await harness.flushAsyncWork();
+
+    assert.equal(harness.directoryReads("/profile/chrome"), 1,
+      "the root listing should be reused on the next poll");
+    for (const directory of directories) {
+      assert.equal(harness.directoryReads(directory), 1,
+        "nested directory listings should remain cached on the next poll");
+    }
+    assert.equal(harness.fileStatCount(filesByDirectory[0][0]), 2,
+      "CSS file metadata should still be refreshed on each poll");
+    assert.equal(harness.fileStatCount(filesByDirectory[9].at(-1)), 2,
+      "the cache should behave consistently through the complete large tree");
+    assert.equal(harness.timeouts.size, 0,
+      "an unchanged large tree should not trigger reloads");
+    console.info(`[watcher benchmark] ${fileCount} CSS files: ${Date.now() - startedAt} ms; peak stat concurrency ${harness.peakConcurrentStats()}`);
   }
-
-  harness.runPollFor(win);
-  await harness.flushAsyncWork();
-
-  assert.equal(harness.directoryReads("/profile/chrome"), 1,
-    "the root listing should be reused on the next poll");
-  for (const directory of directories) {
-    assert.equal(harness.directoryReads(directory), 1,
-      "nested directory listings should remain cached on the next poll");
-  }
-  assert.equal(harness.fileStatCount(filesByDirectory[0][0]), 2,
-    "CSS file metadata should still be refreshed on each poll");
-  assert.equal(harness.fileStatCount(filesByDirectory[9][49]), 2,
-    "the cache should behave consistently across the full 500-file fixture");
-  assert.equal(harness.timeouts.size, 0,
-    "an unchanged large tree should not trigger reloads");
 });
 
 test("app-menu action is added when Zen's templated menu first opens", async () => {
