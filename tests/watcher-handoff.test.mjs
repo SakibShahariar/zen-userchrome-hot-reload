@@ -903,6 +903,25 @@ test("escaped @import at-keywords force a conservative full-reload fallback", as
     "an escaped at-keyword must not be mistaken for a complete empty import graph");
 });
 
+test("ordinary non-import at-rules do not make the import graph unknown", async () => {
+  const harness = createHarness();
+  harness.setCssText(
+    "/profile/chrome/userChrome.css",
+    '@charset "UTF-8"; @media screen { .x { color: red; } } @supports (display: grid) { .y { color: blue; } }'
+  );
+  const win = harness.addWindow();
+  harness.setPref("extensions.zen-userchrome-hot-reload.reload-chrome", true);
+  await harness.flushAsyncWork();
+
+  harness.setCssFiles(["/profile/chrome/unrelated.css"]);
+  harness.runPollFor(win);
+  await harness.flushAsyncWork();
+  await harness.runDebouncedReload();
+
+  assert.equal(harness.sheetLoads(), 0,
+    "ordinary at-rules without imports should keep a known empty dependency graph");
+});
+
 test("comments and strings are ignored while case-insensitive imports are followed", async () => {
   const harness = createHarness();
   harness.setCssText(
@@ -1000,6 +1019,20 @@ test("parent and child watch roots scan their overlapping directory only once", 
   assert.equal(harness.sheetLoads(), 1, "the overlapping CSS path should trigger exactly one reload");
   assert.equal(harness.directoryReads("/profile/chrome/mods"), 1,
     "the cached overlapping directory should not be rescanned for the second root");
+});
+
+test("removing a tracked CSS file is detected on the next scan", async () => {
+  const harness = createHarness();
+  harness.setCssFiles(["/profile/chrome/remove-me.css"]);
+  const win = harness.addWindow();
+  await harness.flushAsyncWork();
+
+  harness.setCssFiles([]);
+  harness.runPollFor(win);
+  await harness.flushAsyncWork();
+
+  assert.equal(harness.timeouts.size, 1,
+    "removing a previously tracked CSS file should be reported as a filesystem change");
 });
 
 test("same-size atomic CSS replacements are detected while directory listings stay cached", async () => {
