@@ -317,7 +317,7 @@ function createHarness() {
     addContentTab(win, actor) {
       const browsingContext = {
         children: [],
-        currentWindowGlobal: {
+        currentWindowGlobal: actor.windowGlobal ?? {
           getActor() {
             return actor;
           },
@@ -778,8 +778,10 @@ test("a synchronous actor lookup failure makes a mixed content reload fail", asy
     },
   });
   harness.addContentTab(win, {
-    getActor() {
-      throw new Error("simulated getActor failure");
+    windowGlobal: {
+      getActor() {
+        throw new Error("simulated getActor failure");
+      },
     },
   });
 
