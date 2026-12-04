@@ -372,19 +372,17 @@
         lastModified: metadataStat.lastModified,
         size: metadataStat.size,
       });
-      const styleStats = await Promise.all(
-        [...sineStylePaths].map(async (path) => {
-          try {
-            const info = await IOUtils.stat(path);
-            return [path, info.type === "regular"
-              ? { lastModified: info.lastModified, size: info.size }
-              : { lastModified: null, size: null }];
-          } catch (e) {
-            // Keep missing styles tracked so creating the file later is detected.
-            return [path, { lastModified: null, size: null }];
-          }
-        })
-      );
+      const styleStats = await mapWithConcurrency([...sineStylePaths], FILESYSTEM_STAT_CONCURRENCY, async (path) => {
+        try {
+          const info = await IOUtils.stat(path);
+          return [path, info.type === "regular"
+            ? { lastModified: info.lastModified, size: info.size }
+            : { lastModified: null, size: null }];
+        } catch (e) {
+          // Keep missing styles tracked so creating the file later is detected.
+          return [path, { lastModified: null, size: null }];
+        }
+      });
       for (const [path, info] of styleStats) {
         paths.set(path, info);
       }
@@ -452,6 +450,12 @@
         continue;
       }
       const current = cssText[index];
+      // CSS permits escapes in at-keyword identifiers (for example, @\\69mport).
+      // Until identifiers are decoded, an escaped at-keyword makes the import
+      // graph uncertain and must trigger the conservative full-reload fallback.
+      if (current === "@" && cssText[index + 1] === "\\") {
+        return null;
+      }
       if (current === "\"" || current === "'") {
         const quote = current;
         index += 1;
@@ -611,6 +615,24 @@
     };
   }
 
+  const FILESYSTEM_STAT_CONCURRENCY = 32;
+
+  async function mapWithConcurrency(items, concurrency, mapper) {
+    const results = new Array(items.length);
+    let nextIndex = 0;
+    const workerCount = Math.min(items.length, Math.max(1, concurrency));
+    await Promise.all(Array.from({ length: workerCount }, async () => {
+      while (true) {
+        const index = nextIndex++;
+        if (index >= items.length) {
+          return;
+        }
+        results[index] = await mapper(items[index], index);
+      }
+    }));
+    return results;
+  }
+
   async function collectCssFiles(root, sharedVisitedDirectories = null, pruneDirectoryCache = true, trackSine = true, failedRoots = null, failedPaths = null) {
     const paths = new Map();
     const scanTime = Date.now();
@@ -693,28 +715,26 @@
           return;
         }
         entries = (
-          await Promise.all(
-            children.map(async (child) => {
-              try {
-                const info = await IOUtils.stat(child);
-                return {
-                  path: child,
-                  baseName: PathUtils.filename(child),
-                  type: info.type,
-                  lastModified: info.lastModified,
-                  size: info.size,
-                };
-              } catch (e) {
-                // Deep symlink chains can fail stat() with ELOOP while the
-                // directory listing is being built, before recursion. Report
-                // that path instead of dropping it silently.
-                warnSkippedDirectory(child, `could not stat directory entry: ${e}`);
-                failedPaths?.add(child);
-                return null;
-              }
-            })
-          )
-        ).filter(Boolean);
+          await mapWithConcurrency(children, FILESYSTEM_STAT_CONCURRENCY, async (child) => {
+            try {
+              const info = await IOUtils.stat(child);
+              return {
+                path: child,
+                baseName: PathUtils.filename(child),
+                type: info.type,
+                lastModified: info.lastModified,
+                size: info.size,
+              };
+            } catch (e) {
+              // Deep symlink chains can fail stat() with ELOOP while the
+              // directory listing is being built, before recursion. Report
+              // that path instead of dropping it silently.
+              warnSkippedDirectory(child, `could not stat directory entry: ${e}`);
+              failedPaths?.add(child);
+              return null;
+            }
+          })
+        )).filter(Boolean);
         directoryCache.set(directory, {
           lastModified: directoryStat.lastModified,
           size: directoryStat.size,
@@ -727,19 +747,17 @@
       const cssEntries = entries.filter(
         (entry) => entry.type === "regular" && entry.baseName.toLowerCase().endsWith(".css")
       );
-      const cssStats = await Promise.all(
-        cssEntries.map(async (entry) => {
-          if (refreshed) {
-            return [entry.path, entry];
-          }
-          try {
-            return [entry.path, await IOUtils.stat(entry.path)];
-          } catch (e) {
-            // A CSS file can disappear between polls.
-            return [entry.path, null];
-          }
-        })
-      );
+      const cssStats = await mapWithConcurrency(cssEntries, FILESYSTEM_STAT_CONCURRENCY, async (entry) => {
+        if (refreshed) {
+          return [entry.path, entry];
+        }
+        try {
+          return [entry.path, await IOUtils.stat(entry.path)];
+        } catch (e) {
+          // A CSS file can disappear between polls.
+          return [entry.path, null];
+        }
+      });
       const cssInfoByPath = new Map(cssStats);
 
       for (const entry of entries) {
@@ -997,6 +1015,7 @@
 
     const requests = [];
     let enumerationFailed = false;
+    let dispatchFailures = 0;
     for (const win of chromeWindows()) {
       let tabs;
       try {
@@ -1038,11 +1057,15 @@
               continue;
             }
             const actor = windowGlobal.getActor(ACTOR_NAME);
-            if (actor) {
-              requests.push(actor.sendQuery("update-sheets", { uri }));
+            if (!actor) {
+              dispatchFailures += 1;
+              console.warn("[UserChrome Hot-Reload] Content reload actor is unavailable in a content frame:", contentEntryPath);
+              continue;
             }
+            requests.push(actor.sendQuery("update-sheets", { uri }));
           } catch (e) {
             // A frame may navigate or close between enumeration and dispatch.
+            dispatchFailures += 1;
             console.warn("[UserChrome Hot-Reload] Could not reload userContent.css in a content frame:", contentEntryPath, e);
           }
         }
@@ -1050,8 +1073,11 @@
     }
 
     if (requests.length === 0) {
-      if (enumerationFailed) {
-        console.error("[UserChrome Hot-Reload] Could not enumerate content documents; reload status is unknown.");
+      if (enumerationFailed || dispatchFailures > 0) {
+        console.error("[UserChrome Hot-Reload] Could not enumerate or dispatch content reloads; reload status is unknown.", {
+          enumerationFailed,
+          dispatchFailures,
+        });
         return false;
       }
       debugLog("No eligible content documents; skipping userContent.css refresh.");
@@ -1075,7 +1101,13 @@
         console.error("[UserChrome Hot-Reload] userContent.css reload failure:", reason);
       }
     }
-    return failed.length === 0;
+    if (enumerationFailed || dispatchFailures > 0) {
+      console.error("[UserChrome Hot-Reload] Some content documents could not be reached for reload:", {
+        enumerationFailed,
+        dispatchFailures,
+      });
+    }
+    return failed.length === 0 && !enumerationFailed && dispatchFailures === 0;
   }
 
   async function reloadSineMods() {
@@ -1519,7 +1551,10 @@
 
   function yieldWatcher() {
     const wasWatcher = watcherActive || pollTimer !== null;
-    const forceReloadOnHandoff = pendingReload !== null;
+    const forceReloadOnHandoff = pendingReload !== null ||
+      reloadInProgress ||
+      reloadRequested ||
+      pendingChangedFiles.size > 0;
 
     watcherGeneration += 1;
     watcherActive = false;
@@ -1543,7 +1578,10 @@
 
   function cleanupWindow() {
     const wasWatcher = watcherActive;
-    const forceReloadOnHandoff = pendingReload !== null;
+    const forceReloadOnHandoff = pendingReload !== null ||
+      reloadInProgress ||
+      reloadRequested ||
+      pendingChangedFiles.size > 0;
 
     watcherGeneration += 1;
     watcherActive = false;
