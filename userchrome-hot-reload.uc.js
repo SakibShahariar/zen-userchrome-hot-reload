@@ -734,7 +734,7 @@
               return null;
             }
           })
-        )).filter(Boolean);
+        ).filter(Boolean);
         directoryCache.set(directory, {
           lastModified: directoryStat.lastModified,
           size: directoryStat.size,
