@@ -1156,10 +1156,11 @@
     console.info("[UserChrome Hot-Reload] " + message);
   }
 
-  async function reloadNow() {
+  async function reloadNow(options = {}) {
     if (!getPref("bool", PREF_ENABLED, true) || getPref("bool", PREF_PAUSED, false)) {
       return;
     }
+    const notify = options.silent ? () => {} : showToast;
 
     // A hotkey press can overlap a debounced file-change reload. Coalesce
     // overlapping requests, then run one more pass to pick up changes that
@@ -1214,7 +1215,7 @@
           ? (chromeReloadCompatibilityAvailable ? reloadChromeSheets() : "unavailable")
           : "disabled";
       let contentOk = shouldReloadContent ? "disabled" : "unchanged";
-      if (shouldReloadContent && getPref("bool", PREF_RELOAD_CONTENT, true)) {
+      if (!options.skipContent && shouldReloadContent && getPref("bool", PREF_RELOAD_CONTENT, true)) {
         try {
           contentOk = contentReloadCompatibilityAvailable ? await reloadContentSheets() : "unavailable";
         } catch (e) {
@@ -1274,7 +1275,7 @@
         const skippedText = skippedAreas.length
           ? " (" + skippedAreas.join("; ") + ")"
           : "";
-        showToast(
+        notify(
           completedText + failedAreas.join(" & ") +
           " reload failed. Check Browser Console." + skippedText
         );
@@ -1282,12 +1283,12 @@
         const skippedText = skippedAreas.length
           ? "; " + skippedAreas.join("; ")
           : "";
-        showToast(completedAreas.join(" & ") + " reloaded" + skippedText + ".");
+        notify(completedAreas.join(" & ") + " reloaded" + skippedText + ".");
       } else {
         const skippedText = skippedAreas.length
           ? "; " + skippedAreas.join("; ")
           : "";
-        showToast("No enabled reload targets" + skippedText + ".");
+        notify("No enabled reload targets" + skippedText + ".");
       }
     } finally {
       reloadInProgress = false;
@@ -1709,10 +1710,13 @@
 
   const aboutDocumentObserver = {
     observe(subject) {
-      if (!contentReloadCompatibilityAvailable ||
-          !getPref("bool", PREF_ENABLED, true) ||
-          getPref("bool", PREF_PAUSED, false) ||
-          !getPref("bool", PREF_RELOAD_CONTENT, true)) {
+      if (!getPref("bool", PREF_ENABLED, true) || getPref("bool", PREF_PAUSED, false)) {
+        return;
+      }
+      const reloadContent = getPref("bool", PREF_RELOAD_CONTENT, true);
+      const reloadChrome = getPref("bool", PREF_RELOAD_CHROME, true);
+      const reloadSine = getPref("bool", PREF_SINE, true);
+      if (!reloadContent && !reloadChrome && !reloadSine) {
         return;
       }
       const doc = subject;
@@ -1721,31 +1725,39 @@
           /^about:(blank|srcdoc)(?:[?#]|$)/i.test(uri)) {
         return;
       }
-      let sheetUri;
-      try {
-        sheetUri = Services.io.newURI(PathUtils.toFileURI(contentEntryPath)).spec;
-      } catch (e) {
-        console.error("[UserChrome Hot-Reload] Invalid userContent.css path:", contentEntryPath, e);
-        return;
-      }
-      const context = doc?.defaultView?.browsingContext ?? doc?.browsingContext;
-      const windowGlobal = context?.currentWindowGlobal;
-      if (!windowGlobal) {
-        return;
-      }
-      try {
-        const actor = windowGlobal.getActor(ACTOR_NAME);
-        if (!actor) {
+
+      if (reloadContent && contentReloadCompatibilityAvailable) {
+        let sheetUri;
+        try {
+          sheetUri = Services.io.newURI(PathUtils.toFileURI(contentEntryPath)).spec;
+        } catch (e) {
+          console.error("[UserChrome Hot-Reload] Invalid userContent.css path:", contentEntryPath, e);
           return;
         }
-        const request = actor.sendQuery("update-sheets", { uri: sheetUri });
-        if (request && typeof request.catch === "function") {
-          request.catch(() => {});
+        const context = doc?.defaultView?.browsingContext ?? doc?.browsingContext;
+        const windowGlobal = context?.currentWindowGlobal;
+        if (windowGlobal) {
+          try {
+            const actor = windowGlobal.getActor(ACTOR_NAME);
+            if (actor) {
+              const request = actor.sendQuery("update-sheets", { uri: sheetUri });
+              if (request && typeof request.catch === "function") {
+                request.catch(() => {});
+              }
+            }
+          } catch (e) {
+            console.warn("[UserChrome Hot-Reload] Could not reload userContent.css in a new about document:", uri, e);
+          }
         }
-        debugLog("Reloading userContent.css for a new about document", { uri });
-      } catch (e) {
-        console.warn("[UserChrome Hot-Reload] Could not reload userContent.css in a new about document:", uri, e);
       }
+
+      // Some about documents are styled from userChrome.css or Sine-managed
+      // CSS instead of userContent.css. Refresh those scopes too, silently,
+      // including the chrome cache flush that the manual reload performs.
+      if (reloadChrome || reloadSine) {
+        void reloadNow({ silent: true, skipContent: true });
+      }
+      debugLog("Reloading styles for a new about document", { uri });
     },
   };
 

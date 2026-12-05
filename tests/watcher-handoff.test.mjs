@@ -715,9 +715,10 @@ test("content actor is registered for untrusted web processes", async () => {
     "the obsolete matchesTarget option must not be used");
 });
 
-test("a newly opened about document gets userContent.css without a manual reload", async () => {
+test("a newly opened about document refreshes enabled scopes without a manual reload", async () => {
   const harness = createHarness();
   harness.setPref("extensions.zen-userchrome-hot-reload.reload-content", true);
+  harness.setPref("extensions.zen-userchrome-hot-reload.reload-chrome", true);
   harness.addWindow();
   await harness.flushAsyncWork();
   assert.equal(harness.observerCount("document-element-inserted"), 1, "expected an about-document observer");
@@ -743,16 +744,27 @@ test("a newly opened about document gets userContent.css without a manual reload
   });
 
   harness.fireDocumentInserted(makeDoc("about:preferences"));
+  await harness.flushAsyncWork();
   assert.equal(requests.length, 1, "a new about document should refresh userContent.css immediately");
   assert.equal(requests[0].message, "update-sheets");
   assert.equal(requests[0].data.uri, "file:///profile/chrome/userContent.css");
+  assert.equal(harness.sheetLoads(), 1, "new about documents should also refresh userChrome.css");
 
   harness.fireDocumentInserted(makeDoc("about:blank"));
-  assert.equal(requests.length, 1, "about:blank should not trigger another content reload");
+  await harness.flushAsyncWork();
+  assert.equal(requests.length, 1, "about:blank should not trigger another reload");
+  assert.equal(harness.sheetLoads(), 1, "about:blank should not trigger another chrome reload");
 
   harness.setPref("extensions.zen-userchrome-hot-reload.reload-content", false);
   harness.fireDocumentInserted(makeDoc("about:preferences"));
+  await harness.flushAsyncWork();
   assert.equal(requests.length, 1, "a disabled content scope must stay disabled for new documents");
+  assert.equal(harness.sheetLoads(), 2, "userChrome.css should still refresh when only the content scope is disabled");
+
+  harness.setPref("extensions.zen-userchrome-hot-reload.reload-chrome", false);
+  harness.fireDocumentInserted(makeDoc("about:preferences"));
+  await harness.flushAsyncWork();
+  assert.equal(harness.sheetLoads(), 2, "no enabled scopes should mean no reload");
 });
 
 test("synchronous content actor dispatch failures are reported when every frame fails", async () => {
