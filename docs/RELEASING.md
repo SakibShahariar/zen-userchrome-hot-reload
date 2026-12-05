@@ -14,23 +14,23 @@ Do not create a release tag until all of the following are true:
 ## Preparing a release
 
 1. Update the version section in [CHANGELOG.md](../CHANGELOG.md).
-2. Confirm the version uses `vMAJOR.MINOR.PATCH` (the initial proposal is `v0.1.0`).
+2. Confirm the version uses `vMAJOR.MINOR.PATCH` (the current candidate is `v0.1.1`).
 3. Push the version tag only after the publication gate is complete.
 4. The `Draft Release` workflow builds an installable ZIP, verifies its contents, calculates SHA-256, and creates a **draft** GitHub Release.
 5. Review the draft, attached ZIP, checksum file, and GitHub-generated source archives. Publish the draft manually only after final review.
 
-The normal Validate workflow builds a disposable `v0.0.0` archive, exercises the actual `v0.1.0` changelog/tag path, and rejects malformed tags on every push. Packaging regressions are therefore caught before a release tag is created.
+The normal Validate workflow builds a disposable `v0.0.0` archive, exercises the actual `v0.1.1` changelog/tag path, and rejects malformed tags on every push. Packaging regressions are therefore caught before a release tag is created.
 
 ## Reviewing generated artifacts
 
 After building the candidate archive, inspect and verify it before publishing:
 
 ```sh
-python3 scripts/package_release.py v0.1.0
+python3 scripts/package_release.py v0.1.1
 cd dist
 sha256sum -c SHA256SUMS
-python3 -m zipfile -t zen-userchrome-hot-reload-v0.1.0.zip
-python3 -m zipfile -l zen-userchrome-hot-reload-v0.1.0.zip
+python3 -m zipfile -t zen-userchrome-hot-reload-v0.1.1.zip
+python3 -m zipfile -l zen-userchrome-hot-reload-v0.1.1.zip
 ```
 
 The tag workflow creates a draft only. Confirm the ZIP contents, checksum, changelog, and GitHub-generated source archives in the draft before manually publishing it.

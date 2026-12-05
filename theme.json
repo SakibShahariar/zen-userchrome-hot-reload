@@ -5,7 +5,7 @@
   "homepage": "https://github.com/SakibShahariar/zen-userchrome-hot-reload",
   "readme": "https://raw.githubusercontent.com/SakibShahariar/zen-userchrome-hot-reload/main/README.md",
   "author": "sakib",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "tags": [
     "Developer",
     "Hot-Reload",
@@ -31,5 +31,5 @@
     "zen"
   ],
   "createdAt": "2026-09-21",
-  "updatedAt": "2026-09-21"
+  "updatedAt": "2026-12-05"
 }
